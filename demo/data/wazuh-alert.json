@@ -1,0 +1,57 @@
+{
+  "_index": "wazuh-alerts-4.x-2026.12.24",
+  "_source": {
+    "agent": {
+      "ip": "192.0.2.10",
+      "name": "host-1.example",
+      "id": "008"
+    },
+    "previous_output": "Previous output:\nhost-1.example: output: 'netstat listening ports':\ntcp 0.0.0.0:22 0.0.0.0:* sshd\ntcp 192.0.2.11:53 0.0.0.0:* dns\nudp 192.0.2.11:53 0.0.0.0:* dns\ntcp 0.0.0.0:80 0.0.0.0:* nginx\nudp 192.0.2.17:323 0.0.0.0:* chronyd\n",
+    "manager": {
+      "name": "host-2.example"
+    },
+    "rule": {
+      "firedtimes": 15,
+      "mail": false,
+      "level": 7,
+      "pci_dss": [
+        "10.2.7",
+        "10.6.1"
+      ],
+      "hipaa": [
+        "164.312.b"
+      ],
+      "tsc": [
+        "CC6.8",
+        "CC7.2",
+        "CC7.3"
+      ],
+      "description": "Listened ports status (netstat) changed (new port opened or closed).",
+      "groups": [
+        "ossec"
+      ],
+      "id": "533",
+      "nist_800_53": [
+        "AU.14",
+        "AU.6"
+      ],
+      "gpg13": [
+        "10.1"
+      ],
+      "gdpr": [
+        "IV_35.7.d"
+      ]
+    },
+    "decoder": {
+      "name": "ossec"
+    },
+    "full_log": "host-1.example: output: 'netstat listening ports':\ntcp 0.0.0.0:22 0.0.0.0:* sshd\ntcp 192.0.2.11:53 0.0.0.0:* dns\nudp 192.0.2.11:53 0.0.0.0:* dns\ntcp 0.0.0.0:80 0.0.0.0:* nginx\nudp 192.0.2.17:323 0.0.0.0:* chronyd\n",
+    "previous_log": "host-1.example: output: 'netstat listening ports':\ntcp 0.0.0.0:22 0.0.0.0:* sshd\ntcp 192.0.2.11:53 0.0.0.0:* dns\nudp 192.0.2.11:53 0.0.0.0:* dns\ntcp 0.0.0.0:80 0.0.0.0:* nginx\nudp 192.0.2.17:323 0.0.0.0:* chronyd\n",
+    "input": {
+      "type": "log"
+    },
+    "@timestamp": "2026-12-24T09:29:44.576Z",
+    "id": "1798104584.2241411",
+    "timestamp": "2026-12-24T03:29:44.576-0600"
+  }
+}
