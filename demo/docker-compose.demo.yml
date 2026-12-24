@@ -1,0 +1,119 @@
+# Demo pipeline overlay: zeek → rita → wazuh → vigil
+#
+# This file adds the data-collection pipeline services on top of the
+# existing Vigil docker-compose.yml (infra/docker/docker-compose.yml).
+#
+# Usage:
+#   cd infra/docker
+#   docker compose -f docker-compose.yml -f ../../demo/docker-compose.demo.yml up -d
+#
+# Prerequisites:
+#   - Vigil stack already running (./start.sh from repo root)
+#   - SPAN/mirror interface configured on the host (see demo/zeek/README.md)
+#   - Wazuh indexer accessible at the host or a reachable address
+#
+# Environment variables (set in .env or export before running):
+#   SPAN_INTERFACE      - network interface for zeek to sniff (e.g. eno2)
+#   ZEEK_LOGS_DIR       - host path for zeek log output (default: ./zeek-logs)
+#   RITA_INTERNAL_SUBNETS - comma-separated CIDRs (default: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16)
+#   WAZUH_INDEXER_URL   - Wazuh indexer URL (default: https://host.docker.internal:9200)
+#   WAZUH_INDEXER_USER  - read-only indexer account for Vigil
+#   WAZUH_INDEXER_PASS  - indexer account password
+#   WAZUH_MANAGER_HOST  - Wazuh manager address for agent enrollment (default: host.docker.internal)
+
+name: vigil-demo-pipeline
+
+services:
+
+  # ─── Zeek network sensor ────────────────────────────────────────────
+  #
+  # Pin the image to a known release for reproducible demos.
+  # The SPAN interface must be configured on the host (switch port mirror
+  # or Linux tc/iptables) — zeek only reads what arrives on the interface.
+  # See demo/zeek/README.md for SPAN setup notes.
+  zeek:
+    image: zeek/zeek:6.0.4
+    container_name: demo-zeek
+    network_mode: host
+    volumes:
+      - ${ZEEK_LOGS_DIR:-./zeek-logs}:/pcap:rw
+      - ${ZEEK_LOGS_DIR:-./zeek-logs}:/usr/local/zeek/logs:rw
+    # Run zeek against the SPAN interface. -C disables checksum verification
+    # (needed for mirrored traffic where checksums may be offloaded).
+    # "local" loads the site/local.zeek policy script.
+    command: >
+      zeek -i ${SPAN_INTERFACE:-eno2} -C local
+    restart: unless-stopped
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+
+  # ─── RITA (Real Intelligence Threat Analytics) ─────────────────────
+  #
+  # RITA consumes zeek logs and produces beacon analysis, long connection
+  # reports, and other network metadata in ClickHouse. Import runs from
+  # a cron schedule (--rolling for continuous import).
+  #
+  # See demo/rita/README.md for config.hjson and cron setup.
+  rita:
+    image: activecm/rita:5.1.2
+    container_name: demo-rita
+    environment:
+      - CLICKHOUSE_USERNAME=${CLICKHOUSE_USERNAME:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
+    volumes:
+      - ${ZEEK_LOGS_DIR:-./zeek-logs}:/tmp/zeek_logs:ro
+      - ./rita-config:/etc/rita:ro
+    depends_on:
+      - rita-clickhouse
+    # One-shot import; for continuous import, add a cron job on the host:
+    #   0 * * * * docker exec demo-rita rita import --rolling --database=demo --logs=/tmp/zeek_logs
+    command: ["rita", "import", "--database=demo", "--logs=/tmp/zeek_logs"]
+    restart: "no"
+
+  # ClickHouse backing RITA's demo database
+  rita-clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: demo-rita-clickhouse
+    environment:
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+    volumes:
+      - rita-clickhouse-data:/var/lib/clickhouse
+    ports:
+      - "127.0.0.1:8123:8123"   # HTTP interface
+      - "127.0.0.1:9000:9000"   # Native interface
+    restart: unless-stopped
+
+  # ─── Wazuh manager ──────────────────────────────────────────────────
+  #
+  # Production deployments install wazuh-manager as a systemd service.
+  # For demo purposes this containerized manager provides a self-contained
+  # alert source. Point filebeat at a wazuh-indexer instance, or use the
+  # manager's local alerts.json.
+  #
+  # The Wazuh indexer is NOT included here — production typically runs it
+  # as a separate service (systemd or Docker). The demo expects an indexer
+  # at WAZUH_INDEXER_URL (default: host.docker.internal:9200).
+  wazuh-manager:
+    image: wazuh/wazuh-manager:4.9.2
+    container_name: demo-wazuh-manager
+    hostname: wazuh-manager
+    environment:
+      - INDEXER_URL=${WAZUH_INDEXER_URL:-https://host.docker.internal:9200}
+      - INDEXER_USERNAME=${WAZUH_INDEXER_USER:-admin}
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASS:-}
+      - FILEBEAT_SSL_VERIFICATION_MODE=none
+    volumes:
+      - wazuh-manager-data:/var/ossec/data
+      - wazuh-manager-etc:/var/ossec/etc
+      - ./wazuh/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+    ports:
+      - "127.0.0.1:1514:1514"   # Agent communication
+      - "127.0.0.1:1515:1515"   # Agent enrollment (authd)
+      - "127.0.0.1:55000:55000" # Manager API
+    restart: unless-stopped
+
+volumes:
+  rita-clickhouse-data:
+  wazuh-manager-data:
+  wazuh-manager-etc:
