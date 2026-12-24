@@ -1,0 +1,3 @@
+# Add to the crontab of a user who can run Docker. Five past the hour, so the
+# previous hour's rotated logs are already in place.
+5 * * * * rita import --rolling --database=demo --logs=/path/to/zeek/logs/archive
