@@ -3,23 +3,29 @@
 # This file adds the data-collection pipeline services on top of the
 # existing Vigil docker-compose.yml (infra/docker/docker-compose.yml).
 #
-# Usage:
-#   cd infra/docker
-#   docker compose -f docker-compose.yml -f ../../demo/docker-compose.demo.yml up -d
+# Bind paths are relative to infra/docker/. Compose resolves them from
+# the first -f file, and the Vigil file is listed first:
+#
+#   docker compose -f infra/docker/docker-compose.yml \
+#     -f demo/docker-compose.demo.yml config
 #
 # Prerequisites:
 #   - Vigil stack already running (./start.sh from repo root)
 #   - SPAN/mirror interface configured on the host (see demo/zeek/README.md)
 #   - Wazuh indexer accessible at the host or a reachable address
+#   - The Zeek log directory exists (the default is demo/zeek/logs)
 #
-# Environment variables (set in .env or export before running):
-#   SPAN_INTERFACE      - network interface for zeek to sniff (e.g. eno2)
-#   ZEEK_LOGS_DIR       - host path for zeek log output (default: ./zeek-logs)
-#   RITA_INTERNAL_SUBNETS - comma-separated CIDRs (default: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16)
-#   WAZUH_INDEXER_URL   - Wazuh indexer URL (default: https://host.docker.internal:9200)
-#   WAZUH_INDEXER_USER  - read-only indexer account for Vigil
-#   WAZUH_INDEXER_PASS  - indexer account password
-#   WAZUH_MANAGER_HOST  - Wazuh manager address for agent enrollment (default: host.docker.internal)
+# Environment variables (set in the environment before running):
+#   SPAN_INTERFACE       - network interface for zeek to sniff (default: eno2)
+#   ZEEK_LOGS_DIR        - host path for zeek logs, relative to infra/docker
+#                          unless absolute (default: ../../demo/zeek/logs)
+#   WAZUH_INDEXER_URL    - Wazuh indexer URL (default: https://host.docker.internal:9200)
+#   WAZUH_INDEXER_USER   - read-only indexer account for Vigil
+#   WAZUH_INDEXER_PASS   - indexer account password
+#   WAZUH_MANAGER_HOST   - Wazuh manager address for agent enrollment
+#
+# Internal subnets are filtering.internal_subnets in demo/rita/config.hjson.
+# This file does not read RITA_INTERNAL_SUBNETS.
 
 name: vigil-demo-pipeline
 
@@ -27,20 +33,18 @@ services:
 
   # ─── Zeek network sensor ────────────────────────────────────────────
   #
-  # Pin the image to a known release for reproducible demos.
-  # The SPAN interface must be configured on the host (switch port mirror
-  # or Linux tc/iptables) — zeek only reads what arrives on the interface.
-  # See demo/zeek/README.md for SPAN setup notes.
+  # Zeek writes logs into its working directory, so that directory is the
+  # mounted log volume. demo/zeek/local.zeek rotates them hourly into
+  # archive/. That policy was tested on Zeek 9.0.1; this service stays on
+  # the 6.0.4 pin. See demo/zeek/README.md for the SPAN interface.
   zeek:
     image: zeek/zeek:6.0.4
     container_name: demo-zeek
     network_mode: host
+    working_dir: /zeek/logs
     volumes:
-      - ${ZEEK_LOGS_DIR:-./zeek-logs}:/pcap:rw
-      - ${ZEEK_LOGS_DIR:-./zeek-logs}:/usr/local/zeek/logs:rw
-    # Run zeek against the SPAN interface. -C disables checksum verification
-    # (needed for mirrored traffic where checksums may be offloaded).
-    # "local" loads the site/local.zeek policy script.
+      - ${ZEEK_LOGS_DIR:-../../demo/zeek/logs}:/zeek/logs
+      - ../../demo/zeek/local.zeek:/usr/local/zeek/share/zeek/site/local.zeek:ro
     command: >
       zeek -i ${SPAN_INTERFACE:-eno2} -C local
     restart: unless-stopped
@@ -50,28 +54,29 @@ services:
 
   # ─── RITA (Real Intelligence Threat Analytics) ─────────────────────
   #
-  # RITA consumes zeek logs and produces beacon analysis, long connection
-  # reports, and other network metadata in ClickHouse. Import runs from
-  # a cron schedule (--rolling for continuous import).
-  #
-  # See demo/rita/README.md for config.hjson and cron setup.
+  # The image entrypoint is /rita, so the command starts at "import".
+  # Config, the example env file, and DB_ADDRESS are wired. This is still
+  # not the installer: the HTTP extension list, threat-intel feeds, and
+  # ClickHouse user XML are not in this repo. Continuous import is the
+  # host crontab in demo/rita/rita.cron (an installed rita). This service
+  # is one-shot and exits when the import finishes, so docker exec cannot
+  # be the scheduler. See demo/rita/README.md.
   rita:
-    image: activecm/rita:5.1.2
+    image: ghcr.io/activecm/rita:v5.1.2
     container_name: demo-rita
     environment:
-      - CLICKHOUSE_USERNAME=${CLICKHOUSE_USERNAME:-default}
-      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
+      - DB_ADDRESS=rita-clickhouse:9000
     volumes:
-      - ${ZEEK_LOGS_DIR:-./zeek-logs}:/tmp/zeek_logs:ro
-      - ./rita-config:/etc/rita:ro
+      - ${ZEEK_LOGS_DIR:-../../demo/zeek/logs}/archive:/zeek-logs/archive:ro
+      - ../../demo/rita/config.hjson:/config.hjson:ro
+      - ../../demo/rita/.env.example:/.env:ro
     depends_on:
-      - rita-clickhouse
-    # One-shot import; for continuous import, add a cron job on the host:
-    #   0 * * * * docker exec demo-rita rita import --rolling --database=demo --logs=/tmp/zeek_logs
-    command: ["rita", "import", "--database=demo", "--logs=/tmp/zeek_logs"]
+      rita-clickhouse:
+        condition: service_healthy
+    command: ["import", "--rolling", "--database=demo", "--logs=/zeek-logs/archive"]
     restart: "no"
 
-  # ClickHouse backing RITA's demo database
+  # ClickHouse backing RITA's demo database.
   rita-clickhouse:
     image: clickhouse/clickhouse-server:24.8
     container_name: demo-rita-clickhouse
@@ -82,6 +87,11 @@ services:
     ports:
       - "127.0.0.1:8123:8123"   # HTTP interface
       - "127.0.0.1:9000:9000"   # Native interface
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
+      interval: 3s
+      start_period: 5s
+      retries: 30
     restart: unless-stopped
 
   # ─── Wazuh manager ──────────────────────────────────────────────────
@@ -106,7 +116,7 @@ services:
     volumes:
       - wazuh-manager-data:/var/ossec/data
       - wazuh-manager-etc:/var/ossec/etc
-      - ./wazuh/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      - ../../demo/wazuh/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
     ports:
       - "127.0.0.1:1514:1514"   # Agent communication
       - "127.0.0.1:1515:1515"   # Agent enrollment (authd)
