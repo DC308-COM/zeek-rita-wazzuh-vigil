@@ -1,0 +1,16 @@
+# Standalone Zeek sensor for the demo. See README.md.
+#   SPAN_IFACE=<mirror-nic> docker compose -f demo/zeek/compose.yml up -d
+services:
+  zeek:
+    image: zeek/zeek@sha256:524cb0ce29f26a6a954fb9c357a8f92b95812476d8240f0ece26617ace249dd0 # 9.0.1
+    network_mode: host
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    # Zeek writes its logs into the working directory.
+    working_dir: /zeek/logs
+    volumes:
+      - ${ZEEK_LOGS_DIR:-./logs}:/zeek/logs
+      - ./local.zeek:/usr/local/zeek/share/zeek/site/local.zeek:ro
+    command: ["zeek", "-i", "${SPAN_IFACE:?set SPAN_IFACE to the mirror interface}", "-C", "local"]
+    restart: unless-stopped
