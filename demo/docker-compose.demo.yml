@@ -66,6 +66,12 @@ services:
     container_name: demo-rita
     environment:
       - DB_ADDRESS=rita-clickhouse:9000
+      # The mounted .env sets SYSLOG_ADDRESS=syslogng:5514, but this compose
+      # has no syslogng service; rita panics on the failed DNS lookup before
+      # import starts. Override to loopback (no syslog sink here). Verified:
+      # the compose env var wins over the .env value (godotenv Load does not
+      # clobber an already-set OS variable).
+      - SYSLOG_ADDRESS=127.0.0.1:5514
     volumes:
       - ${ZEEK_LOGS_DIR:-../../demo/zeek/logs}/archive:/zeek-logs/archive:ro
       - ../../demo/rita/config.hjson:/config.hjson:ro
